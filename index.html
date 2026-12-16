@@ -76,7 +76,10 @@ ol{padding-left:20px;margin:0 0 12px;color:var(--mute);font-size:14px}ol li{marg
 a{color:var(--acc)}
 #toast{position:fixed;left:50%;top:calc(20px + var(--sat));transform:translate(-50%,-150%);z-index:40;background:#1d1d22;border:1px solid var(--line);color:var(--ink);
   padding:12px 18px;border-radius:14px;font-size:15px;max-width:min(560px,92vw);box-shadow:0 10px 30px rgba(0,0,0,.5);transition:transform .35s cubic-bezier(.2,.8,.2,1)}
-#toast.on{transform:translate(-50%,0)}
+#toast.on{transform:translate(-50%,0)}#toast:not(.on){opacity:0}
+#alert{position:fixed;left:50%;top:calc(76px + var(--sat));transform:translateX(-50%);z-index:35;width:min(560px,92vw);background:#1b1b20;border:1px solid var(--line);border-radius:16px;padding:16px 18px 8px;box-shadow:0 14px 40px rgba(0,0,0,.55)}
+#alert p{margin:0 0 12px;font-size:15px;line-height:1.45}#alert a.b{display:inline-flex;align-items:center;text-decoration:none}
+[hidden]{display:none!important}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 @media(max-width:700px){#np{flex-direction:column;align-items:flex-start}#banner{max-width:60vw}}
 </style>
@@ -141,6 +144,7 @@ a{color:var(--acc)}
   <div class="row"><button class="b" id="bFull">Full screen</button><button class="b" id="bKiosk">Hide controls</button></div>
   <p>Tip: in Safari, Share → Add to Home Screen gives a full-screen app. The screen stays awake while a record plays.</p>
 </section>
+<div id="alert" role="alert" hidden><p id="alMsg"></p><div class="row"><a class="b pri" id="alOpen" href="https://open.spotify.com/" target="_blank" rel="noopener">Open in Spotify</a><button class="b" id="alRetry">Try again</button><button class="b" id="alX">Dismiss</button></div></div>
 <div id="toast" role="status"></div>
 
 <script>
@@ -481,10 +485,16 @@ async function pickDevice(){
   const list=await devices(), want=ls.get('dev',null);
   return list.find(d=>want&&(d.id===want.id||d.name===want.name)) || list.find(d=>d.is_active) || list.find(d=>/tablet|smartphone/i.test(d.type)) || list[0] || null;
 }
-let holdUntil=0;
-async function startPlayback(a){
+let holdUntil=0, lastDev='';
+const albumLink = a => a?.uri ? 'https://open.spotify.com/album/'+a.uri.split(':').pop() : 'https://open.spotify.com/';
+function alertBox(msg, a, retry){
+  $('alMsg').textContent=msg; $('alOpen').href=albumLink(a); $('alert').hidden=false;
+  $('alRetry').hidden=!retry; $('alRetry').onclick=()=>{ $('alert').hidden=true; retry(); };
+}
+const hideAlert = () => { $('alert').hidden=true; };
+async function startPlayback(a, attempt=1){
   if(!SP.on()) return;
-  holdUntil=Date.now()+6000;
+  holdUntil=Date.now()+9000; hideAlert();
   try{
     if(!a.uri){
       const j=await SP.api('/search?'+new URLSearchParams({type:'album',limit:'1',q:`album:${a.title} artist:${a.artist}`}));
@@ -492,12 +502,24 @@ async function startPlayback(a){
       a.uri=it.uri; a.sid=it.id; a.cover=pickImg(it.images); saveRecord(a);
     }
     const dev=await pickDevice();
-    if(!dev){ toast('No Spotify device found. Open the Spotify app on this iPad, play anything for a second, then pick the album again.',7000); return; }
+    if(!dev){ playing=false; syncPP(); alertBox("Spotify can't see this iPad right now. Open the album in Spotify and press play there; the record here will follow.", a, ()=>startPlayback(a)); return; }
+    lastDev=dev.name;
+    if(dev.is_restricted){ alertBox(`${dev.name} doesn't accept remote control. Pick another device in Settings, or play from the Spotify app.`, a); return; }
+    // wake the device up first: transfer playback to it, then start the album there
+    if(!dev.is_active){ try{ await SP.api('/me/player',{method:'PUT',body:JSON.stringify({device_ids:[dev.id],play:false})}); }catch(e){} await wait(700); }
     await SP.api('/me/player/play?device_id='+encodeURIComponent(dev.id),{method:'PUT',body:JSON.stringify({context_uri:a.uri})});
+    // check it really started (a sleeping iPad app accepts the command but plays nothing)
+    await wait(2500);
+    const st=await SP.api('/me/player');
+    if(st?.is_playing && st.context?.uri===a.uri){ playing=true; syncPP(); $('npS').textContent=(st.item?.name||'')+(st.device?.name?'  ·  on '+st.device.name:''); return; }
+    if(attempt<2) return startPlayback(a, attempt+1);
+    playing=false; syncPP(); holdUntil=0;
+    alertBox(`Spotify on ${dev.name} didn't start. iPadOS puts the Spotify app to sleep when it isn't playing. Tap Open in Spotify, press play there, then come back; this screen follows along. After that, picking albums here works while Spotify keeps playing.`, a, ()=>startPlayback(a));
   }catch(e){
-    if(e.status===404) toast('Spotify on this iPad went to sleep. Open the Spotify app, play anything for a second, then try again.',7000);
-    else if(e.status===403) toast('Spotify refused playback. Playback control needs Premium, and your account must be added under User Management in the developer app.',8000);
-    else toast(e.message||'Could not start playback');
+    playing=false; syncPP(); holdUntil=0;
+    if(e.status===404) alertBox("Spotify can't reach the app on this iPad (it's asleep). Tap Open in Spotify, press play there, then come back.", a, ()=>startPlayback(a));
+    else if(e.status===403) alertBox('Spotify refused to play ('+(e.reason||e.message)+'). Playback control needs Premium, and your Spotify email must be listed under User Management in your developer app.', a, ()=>startPlayback(a));
+    else alertBox(e.message||'Could not start playback', a, ()=>startPlayback(a));
   }
 }
 const pickImg = imgs => { if(!imgs?.length) return ''; const s=[...imgs].sort((x,y)=>(x.width||0)-(y.width||0)); return (s.find(i=>(i.width||0)>=280)||s[s.length-1]).url; };
@@ -518,14 +540,13 @@ async function poll(){
   if(!SP.on() || document.hidden) return;
   try{
     const j=await SP.api('/me/player'); const now=Date.now();
-    if(!j){ return; }
-    $('npS').textContent = j.item ? j.item.name : '';
-    if(now>holdUntil){
-      if(!!j.is_playing!==playing && !busy){ playing=!!j.is_playing; syncPP(); }
-      const al=j.item?.album;
-      if(al && cur && al.id!==cur.sid && al.id!==cur.id && !busy && j.context?.uri?.startsWith('spotify:album')){
-        holdUntil=now+8000; swapTo(await albumFromSpotify(al),{play:false}).then(()=>{ playing=!!j.is_playing; syncPP(); });
-      }
+    if(now<holdUntil || busy) return;
+    if(!j){ if(playing){ playing=false; syncPP(); $('npS').textContent='Spotify stopped: nothing is playing on any device'; } return; }
+    $('npS').textContent = j.item ? j.item.name+(j.device?.name?'  ·  on '+j.device.name:'') : '';
+    if(!!j.is_playing!==playing){ playing=!!j.is_playing; syncPP(); if(playing) hideAlert(); }
+    const al=j.item?.album;
+    if(al && cur && al.id!==cur.sid && al.id!==cur.id && j.context?.uri?.startsWith('spotify:album')){
+      holdUntil=now+8000; hideAlert(); swapTo(await albumFromSpotify(al),{play:false}).then(()=>{ playing=!!j.is_playing; syncPP(); });
     }
   }catch(e){ /* ignore transient errors */ }
 }
@@ -537,7 +558,7 @@ function syncPP(){ $('ppI').innerHTML=playing?PAUSE:PLAY; $('pp').setAttribute('
 async function togglePlay(){
   playing=!playing; syncPP(); holdUntil=Date.now()+4000; wake();
   if(SP.on()){ try{ if(playing){ const dev=await pickDevice(); await SP.api('/me/player/play'+(dev?'?device_id='+encodeURIComponent(dev.id):''),{method:'PUT'}); } else await SP.api('/me/player/pause',{method:'PUT'}); }
-    catch(e){ if(e.status===404) toast('Open the Spotify app on this iPad once, then try again.'); } }
+    catch(e){ playing=!playing; syncPP(); alertBox(e.status===404?"Spotify on this iPad is asleep. Tap Open in Spotify, press play there, then come back.":(e.message||'Spotify did not respond'), cur); } }
 }
 $('pp').addEventListener('click',togglePlay);
 $('bNext').addEventListener('click',()=>SP.on()?SP.api('/me/player/next',{method:'POST'}).then(()=>setTimeout(poll,600)).catch(()=>{}):toast('Connect Spotify in Settings to skip tracks.'));
@@ -604,11 +625,12 @@ function syncSettings(){
 }
 async function loadDevices(){
   try{ const list=await devices(), want=ls.get('dev',null);
-    $('dev').innerHTML='<option value="">Choose automatically</option>'+list.map(d=>`<option value="${esc(d.id)}" ${want&&want.id===d.id?'selected':''}>${esc(d.name)} (${esc(d.type)})</option>`).join('');
+    $('dev').innerHTML='<option value="">Choose automatically</option>'+list.map(d=>`<option value="${esc(d.id)}" ${want&&want.id===d.id?'selected':''}>${esc(d.name)} (${esc(d.type)}${d.is_active?', active':''})</option>`).join('');
   }catch(e){}
 }
 $('dev').addEventListener('change',e=>{ const o=e.target.selectedOptions[0]; ls.set('dev', e.target.value?{id:e.target.value,name:o.textContent.replace(/ \([^)]*\)$/,'')}:null); });
 $('bDev').addEventListener('click',loadDevices);
+$('alX').addEventListener('click',hideAlert);
 $('cid').addEventListener('change',e=>{ SP.cid=e.target.value.trim(); ls.set('cid',SP.cid); syncSettings(); });
 $('bConnect').addEventListener('click',()=>{ SP.cid=$('cid').value.trim(); ls.set('cid',SP.cid); if(!/^[0-9a-f]{32}$/i.test(SP.cid)) return toast('Paste the 32-character Client ID from your Spotify developer app first.'); SP.login(); });
 $('bDisc').addEventListener('click',()=>{ SP.logout(); syncSettings(); updateBanner(); });

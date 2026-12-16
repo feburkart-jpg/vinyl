@@ -38,6 +38,7 @@ Spotify only accepts https redirect addresses (or `http://127.0.0.1:<port>` on t
 
 ## Day to day
 - **Play/pause, skip:** the buttons on screen control Spotify. Pausing or changing the album in the Spotify app also updates the record within about 4 seconds.
+- **Starting the first album:** iPadOS puts the Spotify app to sleep whenever it isn't playing, and a sleeping app ignores remote commands. If the record shows "didn't start", tap **Open in Spotify**, press play there, and switch back. The record follows along. While Spotify keeps playing in the background, picking new albums here works directly.
 - **"No Spotify device found":** iPadOS puts the Spotify app to sleep after it has sat idle for a while. Open it, tap play, and come back.
 - **Colours:** the record button (two circles) lets you adjust vinyl, label, text colour and finish (solid, translucent, marbled, splatter), or pick from the cover's colours. Your choices are remembered per album on that iPad.
 - **Clean display:** controls fade after 6 seconds; tap to bring them back. Settings → Hide controls hides them fully, and a double-tap shows them again. The screen stays awake while a record plays.
