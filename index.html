@@ -419,6 +419,9 @@ async function swapTo(a, {play=true}={}){
   try{
     const od=deck; let nd;
     if(od){
+      // stop the music first, then let the record spin down and lift off
+      if(play && SP.on()){ holdUntil=Date.now()+15000; try{ await SP.api('/me/player/pause',{method:'PUT'}); }catch(e){} }
+      playing=false; syncPP();
       brake=true; const t0=performance.now(); while(Math.abs(vel)>6 && performance.now()-t0<1100) await wait(30);
       deck=null; brake=false; vel=0;
       nd=makeDeck(a);                       // draw the new record while the old one sits still
@@ -441,7 +444,7 @@ async function swapTo(a, {play=true}={}){
       anim(nd.el,[{transform:UP},{transform:'translate(0,0) scale(.994)',offset:.82},{transform:'translate(0,0) scale(1.002)',offset:.92},{transform:'translate(0,0) scale(1)'}],460,E_DROP),
       shadows(nd,false,420)]);
     nd.el.classList.remove('up'); nd.el.getAnimations().forEach(x=>x.cancel()); nd.el.style.transform='none';
-    deck=nd; playing=play || playing; syncPP(); wake();
+    deck=nd; if(play) playing=!playFailed; syncPP(); wake();
   } finally {
     busy=false;
     if(queued){ const q=queued; queued=null; swapTo(...q); }
@@ -485,16 +488,17 @@ async function pickDevice(){
   const list=await devices(), want=ls.get('dev',null);
   return list.find(d=>want&&(d.id===want.id||d.name===want.name)) || list.find(d=>d.is_active) || list.find(d=>/tablet|smartphone/i.test(d.type)) || list[0] || null;
 }
-let holdUntil=0, lastDev='';
+let holdUntil=0, lastDev='', playFailed=false;
 const albumLink = a => a?.uri ? 'https://open.spotify.com/album/'+a.uri.split(':').pop() : 'https://open.spotify.com/';
 function alertBox(msg, a, retry){
+  playFailed=true;
   $('alMsg').textContent=msg; $('alOpen').href=albumLink(a); $('alert').hidden=false;
   $('alRetry').hidden=!retry; $('alRetry').onclick=()=>{ $('alert').hidden=true; retry(); };
 }
 const hideAlert = () => { $('alert').hidden=true; };
 async function startPlayback(a, attempt=1){
   if(!SP.on()) return;
-  holdUntil=Date.now()+9000; hideAlert();
+  holdUntil=Date.now()+9000; hideAlert(); playFailed=false;
   try{
     if(!a.uri){
       const j=await SP.api('/search?'+new URLSearchParams({type:'album',limit:'1',q:`album:${a.title} artist:${a.artist}`}));
