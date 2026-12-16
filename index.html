@@ -143,6 +143,7 @@ a{color:var(--acc)}
   <div class="row"><span class="note" style="margin:0;flex:1">Speed</span><div class="seg" role="group" aria-label="Speed"><button id="s33" aria-pressed="true">33⅓</button><button id="s45" aria-pressed="false">45</button></div></div>
   <div class="row"><button class="b" id="bFull">Full screen</button><button class="b" id="bKiosk">Hide controls</button></div>
   <p>Tip: in Safari, Share → Add to Home Screen gives a full-screen app. The screen stays awake while a record plays.</p>
+  <p class="note">Version 2026-12-16 v5</p>
 </section>
 <div id="alert" role="alert" hidden><p id="alMsg"></p><div class="row"><a class="b pri" id="alOpen" href="https://open.spotify.com/" target="_blank" rel="noopener">Open in Spotify</a><button class="b" id="alRetry">Try again</button><button class="b" id="alX">Dismiss</button></div></div>
 <div id="toast" role="status"></div>
@@ -420,7 +421,7 @@ async function swapTo(a, {play=true}={}){
     const od=deck; let nd;
     if(od){
       // stop the music first, then let the record spin down and lift off
-      if(play && SP.on()){ holdUntil=Date.now()+15000; try{ await SP.api('/me/player/pause',{method:'PUT'}); }catch(e){} }
+      if(play && SP.on()){ holdUntil=Date.now()+15000; await pauseSpotify(); }
       playing=false; syncPP();
       brake=true; const t0=performance.now(); while(Math.abs(vel)>6 && performance.now()-t0<1100) await wait(30);
       deck=null; brake=false; vel=0;
@@ -489,6 +490,17 @@ async function pickDevice(){
   return list.find(d=>want&&(d.id===want.id||d.name===want.name)) || list.find(d=>d.is_active) || list.find(d=>/tablet|smartphone/i.test(d.type)) || list[0] || null;
 }
 let holdUntil=0, lastDev='', playFailed=false;
+// pause Spotify and wait until Spotify itself reports it has stopped (max ~2.5 s)
+async function pauseSpotify(){
+  try{
+    const st=await SP.api('/me/player');
+    if(!st || !st.is_playing) return true;
+    await SP.api('/me/player/pause'+(st.device?.id?'?device_id='+encodeURIComponent(st.device.id):''),{method:'PUT'});
+    for(let i=0;i<10;i++){ await wait(250); const t=await SP.api('/me/player'); if(!t || !t.is_playing) return true; }
+    toast("Spotify didn't confirm the pause.");
+  }catch(e){ toast('Could not pause Spotify: '+(e.reason||e.message)); }
+  return false;
+}
 const albumLink = a => a?.uri ? 'https://open.spotify.com/album/'+a.uri.split(':').pop() : 'https://open.spotify.com/';
 function alertBox(msg, a, retry){
   playFailed=true;
@@ -554,7 +566,7 @@ async function poll(){
     }
   }catch(e){ /* ignore transient errors */ }
 }
-setInterval(poll, 4000);
+setInterval(poll, 3000);
 
 /* ---------- transport ---------- */
 const PLAY='<path d="M7 4.5v15l13-7.5z"/>', PAUSE='<path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/>';
@@ -671,6 +683,16 @@ if(params2.get('ws')){ let back=1000; const connect=()=>{ let s; try{ s=new WebS
   s.onmessage=e=>{ try{ const m=JSON.parse(e.data); if(m.type==='pause') vinyl.pause(); else if(m.type==='resume') vinyl.resume(); else vinyl.play(m); }catch(err){} };
   s.onopen=()=>back=1000; s.onclose=()=>{ setTimeout(connect,back); back=Math.min(back*2,15000); }; }; connect(); }
 
+/* ---------- always run the newest version (GitHub Pages and Safari cache pages for a while) ---------- */
+const VERSION='2026-12-16 v5';
+async function checkVersion(){
+  if(!/^https?:$/.test(location.protocol)) return;
+  try{ const r=await fetch(location.pathname+'?check='+Date.now(),{cache:'no-store'}); const t=await r.text(); const m=t.match(/const VERSION='([^']+)'/);
+    if(m && m[1]!==VERSION && !busy) location.replace(location.pathname+'?v='+encodeURIComponent(m[1])); }catch(e){}
+}
+if(params2.get('v')) history.replaceState(null,'',REDIRECT);
+checkVersion(); document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
+
 /* ---------- boot ---------- */
 (async()=>{
   measure(); drawMat(); syncPP(); renderShelf(); updateBanner();
@@ -679,9 +701,18 @@ if(params2.get('ws')){ let back=1000; const connect=()=>{ let s; try{ s=new WebS
     if(err) toast('Spotify sign-in was cancelled.');
     else try{ await SP.finishLogin(code); toast('Spotify connected. Tap the search button to put on a record.'); updateBanner(); }catch(e){ toast('Sign-in failed: '+e.message,7000); } }
   if(document.fonts) await Promise.race([document.fonts.ready, wait(1500)]);
-  const first = findRecord(params2.get('album')) || records.find(r=>r.id===ls.get('last',null)) || ALBUMS[0];
+  // start in step with Spotify: show the album it is on, spinning only if it is actually playing
+  let first = findRecord(params2.get('album')) || records.find(r=>r.id===ls.get('last',null)) || ALBUMS[0], spin=!reduce, track='';
+  if(SP.on()){
+    spin=false;
+    try{ const j=await SP.api('/me/player'); holdUntil=Date.now()+5000;
+      if(j?.item?.album) first=await albumFromSpotify(j.item.album);
+      spin=!!j?.is_playing;
+      if(j?.item) track=j.item.name+(j.device?.name?'  ·  on '+j.device.name:''); }catch(e){}
+  }
   await wait(250);
-  swapTo({...first},{play:!reduce && !SP.on()});
+  await swapTo({...first},{play:false});
+  playing=spin; syncPP(); $('npS').textContent=track; holdUntil=0;
 })();
 }
 </script>
